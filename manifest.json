@@ -2,8 +2,8 @@
   {
     "display_name": "My Lectures (Server)",
     "value": "myLectures",
-    "version": "1.1",
-    "icon": "",
+    "version": "1.2",
+    "icon": "https://raw.githubusercontent.com/Ali-il/vega-providers/main/assets/my-lectures-icon.jpg",
     "type": "global",
     "hasSettings": true,
     "disabled": false
