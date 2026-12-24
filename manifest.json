@@ -1,5 +1,14 @@
 [
   {
+    "display_name": "My Lectures (Server)",
+    "value": "myLectures",
+    "version": "1.0",
+    "icon": "",
+    "type": "global",
+    "hasSettings": true,
+    "disabled": false
+  },
+  {
     "display_name": "Medical Academy (VMA)",
     "value": "medLectures",
     "version": "1.1",
