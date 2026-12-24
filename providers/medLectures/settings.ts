@@ -7,13 +7,12 @@ export const getSettingsSchema = async function ({
 }): Promise<SettingsField[]> {
   return [
     {
-      key: "myCoursesPath",
-      type: "text",
-      label: "My Courses Page URL or Path",
+      key: "showAllCourses",
+      type: "toggle",
+      label: "Show Non-Video / Live-Only Courses",
       description:
-        "Leave default (/en/dashboard) unless your enrolled courses live at another path on medicalacademy.org",
-      placeholder: "/en/dashboard",
-      defaultValue: "/en/dashboard",
+        "Off by default so only courses with recorded On-Demand lectures appear in My Courses.",
+      defaultValue: false,
     },
     {
       key: "manualCookie",
@@ -21,7 +20,7 @@ export const getSettingsSchema = async function ({
       label: "Manual Session Cookie (Optional)",
       description:
         "Leave empty to sign in via Vega's built-in browser. Only needed if you prefer pasting a Cookie header manually.",
-      placeholder: "advanced-frontend=...",
+      placeholder: "_identity-frontend=...; advanced-frontend=...",
       defaultValue: "",
     },
     {

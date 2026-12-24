@@ -1,6 +1,7 @@
 import { ProviderContext } from "../types";
 
 export const BASE_URL = "https://medicalacademy.org";
+export const LOGIN_LANDING_URL = `${BASE_URL}/en/my-active-learning`;
 export const DEFAULT_IMAGE =
   "https://medicalacademy.org/cdn/1706545094_65b7cfc677e4c/1710187479_65ef63d7a61b5/1710187557_65ef642518bf3/1772740157_69a9de3d32c6d/1772740157_69a9de3d32b10.png";
 
@@ -17,10 +18,21 @@ export function absUrl(href?: string | null): string {
   if (!trimmed || trimmed.startsWith("#") || /^javascript:/i.test(trimmed)) {
     return "";
   }
-  if (/^https?:\/\//i.test(trimmed)) return trimmed;
-  if (trimmed.startsWith("//")) return "https:" + trimmed;
-  if (trimmed.startsWith("/")) return BASE_URL + trimmed;
-  return BASE_URL + "/" + trimmed;
+  let full: string;
+  if (/^https?:\/\//i.test(trimmed)) full = trimmed;
+  else if (trimmed.startsWith("//")) full = "https:" + trimmed;
+  else if (trimmed.startsWith("/")) full = BASE_URL + trimmed;
+  else full = BASE_URL + "/" + trimmed;
+
+  // Percent-encode non-ASCII characters (e.g. Arabic slugs) for React Native/OkHttp compatibility
+  if (/[^\x00-\x7F]/.test(full)) {
+    try {
+      full = encodeURI(full);
+    } catch {
+      // keep as-is
+    }
+  }
+  return full;
 }
 
 export function isLoginPage(html: string, finalUrl?: string): boolean {
@@ -101,7 +113,7 @@ function parseWebViewData(raw: string, fallbackUrl: string): {
         };
       }
     } catch {
-      // Treat as raw HTML
+      // Raw HTML
     }
   }
   return { html: raw, url: fallbackUrl };
@@ -109,8 +121,11 @@ function parseWebViewData(raw: string, fallbackUrl: string): {
 
 export async function loginViaWebView(
   providerContext: ProviderContext,
-  targetUrl: string,
+  targetUrl?: string,
 ): Promise<{ html: string; url: string; session: VmaSession }> {
+  // Always open the same login landing URL so Vega coalesces parallel catalog requests
+  // into a single login dialog instead of opening two modals.
+  const webViewUrl = targetUrl || LOGIN_LANDING_URL;
   const injectedJavaScript = `
     (function() {
       if (window.__vmaLoginHooked) return;
@@ -130,7 +145,7 @@ export async function loginViaWebView(
                 })
               }));
             }
-          }, 900);
+          }, 800);
           return true;
         }
         return false;
@@ -146,10 +161,10 @@ export async function loginViaWebView(
     true;
   `;
 
-  const result = await providerContext.openWebView(targetUrl, {
+  const result = await providerContext.openWebView(webViewUrl, {
     title: "Sign in to Virtual Medical Academy",
     description:
-      "Log in to medicalacademy.org — Vega will save your session automatically.",
+      "Log in once — Vega will save your session automatically.",
     timeoutMs: 180000,
     injectedJavaScript,
   });
@@ -162,7 +177,7 @@ export async function loginViaWebView(
     await saveSession(providerContext, session);
   }
 
-  const parsed = parseWebViewData(result.data, result.url || targetUrl);
+  const parsed = parseWebViewData(result.data, result.url || webViewUrl);
   return {
     html: parsed.html,
     url: parsed.url,
@@ -177,7 +192,7 @@ export async function fetchAuthedPage(
   allowWebView = true,
 ): Promise<{ html: string; url: string; session: VmaSession | null }> {
   const { axios } = providerContext;
-  let session = await getSession(providerContext);
+  const session = await getSession(providerContext);
 
   if (session?.cookies) {
     try {
@@ -194,7 +209,7 @@ export async function fetchAuthedPage(
         return { html, url: finalUrl, session };
       }
     } catch {
-      // Fall through to WebView login if session expired or request failed
+      // Fall through to WebView login
     }
   }
 
@@ -211,15 +226,8 @@ export async function fetchAuthedPage(
     return { html, url: finalUrl, session };
   }
 
-  const webRes = await loginViaWebView(providerContext, url);
-  // If WebView returned cookies but landed on a different page (e.g. homepage after login),
-  // fetch the requested targetUrl with the fresh cookies.
-  if (
-    webRes.session.cookies &&
-    webRes.url &&
-    url !== webRes.url &&
-    !webRes.url.includes(url.replace(BASE_URL, ""))
-  ) {
+  const webRes = await loginViaWebView(providerContext, LOGIN_LANDING_URL);
+  if (webRes.session.cookies) {
     try {
       const res = await axios.get(url, {
         headers: buildHeaders(providerContext, webRes.session, webRes.url),
@@ -234,7 +242,7 @@ export async function fetchAuthedPage(
         return { html, url: finalUrl, session: webRes.session };
       }
     } catch {
-      // Return WebView HTML as fallback
+      // Fallback below
     }
   }
 

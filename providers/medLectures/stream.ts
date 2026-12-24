@@ -16,7 +16,7 @@ function detectStreamType(url: string): "m3u8" | "mp4" {
 function detectQuality(url: string, label?: string): string {
   const combined = `${label || ""} ${url}`;
   const m = combined.match(/\b(2160|1440|1080|720|480|360)p?\b/i);
-  return m ? m[1] : "auto";
+  return m ? m[1] : "1080";
 }
 
 function normalizeUrlCandidate(raw: string): string {
@@ -65,7 +65,19 @@ function extractStreamsFromHtml(
     });
   };
 
-  // 1. Primary VMA HTML5 MediaElement player (#ctrlVideoPlayer / #ctrlVideoPlayer_from_mejs)
+  // 1. VMA .content-item[data-source] JSON (direct CDN .mp4)
+  $(".content-item[data-source]").each((_: number, el: any) => {
+    try {
+      const ds = JSON.parse($(el).attr("data-source") || "{}");
+      if (typeof ds?.data === "string" && /\.(?:mp4|m3u8)(?:[?#]|$)/i.test(ds.data)) {
+        pushStream(ds.data, ds.title ? `VMA - ${String(ds.title).slice(0, 32)}` : "VMA CDN");
+      }
+    } catch {
+      // ignore
+    }
+  });
+
+  // 2. HTML5 MediaElement player (#ctrlVideoPlayer / #ctrlVideoPlayer_from_mejs)
   $("#ctrlVideoPlayer, #ctrlVideoPlayer_from_mejs, video").each(
     (_: number, vid: any) => {
       const v = $(vid);
@@ -81,7 +93,7 @@ function extractStreamsFromHtml(
     },
   );
 
-  // 2. Scan raw HTML & inline scripts for direct .m3u8 / .mp4 URLs
+  // 3. Scan raw HTML & inline scripts for direct .m3u8 / .mp4 URLs
   const mediaRegex =
     /(?:https?:\\?\/\\?\/|\/)[^"'`\s<>\\]+?\.(?:m3u8|mp4)(?:\?[^"'`\s<>\\]*)?/gi;
   const matches = html.match(mediaRegex) || [];
@@ -89,7 +101,7 @@ function extractStreamsFromHtml(
     pushStream(raw, "VMA Stream");
   }
 
-  // 3. Collect non-tracker iframes in case a course embeds an external player
+  // 4. Collect non-tracker iframes
   $("iframe").each((_: number, el: any) => {
     const src = normalizeUrlCandidate(
       $(el).attr("src") || $(el).attr("data-src") || "",
@@ -119,6 +131,15 @@ async function sniffStreamViaWebView(
             found.push(u);
           }
         }
+        var items = document.querySelectorAll(".content-item[data-source]");
+        for (var m = 0; m < items.length; m++) {
+          try {
+            var ds = JSON.parse(items[m].getAttribute("data-source") || "{}");
+            if (ds && typeof ds.data === "string" && /\\.(mp4|m3u8)(?:[?#]|$)/i.test(ds.data)) {
+              add(ds.data);
+            }
+          } catch (e) {}
+        }
         var videos = document.querySelectorAll("#ctrlVideoPlayer, #ctrlVideoPlayer_from_mejs, video");
         for (var i = 0; i < videos.length; i++) {
           var v = videos[i];
@@ -145,7 +166,6 @@ async function sniffStreamViaWebView(
         var path = (window.location && window.location.pathname) || "";
         if (/\\/login/i.test(path)) return;
 
-        // Try clicking the MediaElement play overlay once so lazy sources initialize
         if (tries === 3) {
           var btn = document.querySelector(".mejs__overlay-button, .mejs__play button");
           if (btn && btn.click) {
@@ -159,7 +179,7 @@ async function sniffStreamViaWebView(
           if (window.ReactNativeWebView && window.ReactNativeWebView.postMessage) {
             window.ReactNativeWebView.postMessage(JSON.stringify({
               __waf: true,
-              data: JSON.stringify({ urls: urls, html: document.documentElement.outerHTML })
+              data: JSON.stringify({ urls: urls })
             }));
           }
         }
@@ -195,7 +215,7 @@ async function sniffStreamViaWebView(
       }
     }
   } catch {
-    // Not JSON; ignore
+    // ignore
   }
 
   return { urls, session: updatedSession };
@@ -217,15 +237,17 @@ export const getStream = async function ({
   const { axios, cheerio } = providerContext;
   const targetUrl = absUrl(link);
 
-  // Direct stream link passed through directly
-  if (/\.(?:m3u8|mp4)(?:[?#]|$)/i.test(targetUrl)) {
+  // Direct MP4 / M3U8 URL from .content-item[data-source] — zero extra requests needed!
+  if (/\.(?:m3u8|mp4|webm|mov)(?:[?#]|$)/i.test(targetUrl)) {
     return [
       {
-        server: "VMA Direct",
+        server: "VMA CDN",
         link: targetUrl,
         type: detectStreamType(targetUrl),
         quality: detectQuality(targetUrl),
-        headers: { Referer: BASE_URL + "/" },
+        headers: {
+          Referer: BASE_URL + "/",
+        },
       },
     ];
   }
@@ -240,7 +262,6 @@ export const getStream = async function ({
     streamHeaders,
   );
 
-  // Follow any embedded player iframe (e.g., Bunny/Vimeo/custom embed) if no direct video found yet
   if (streams.length === 0 && iframes.length > 0) {
     for (const iframeUrl of iframes.slice(0, 3)) {
       try {
@@ -258,12 +279,11 @@ export const getStream = async function ({
           streams.push(...nested.streams);
         }
       } catch {
-        // Continue to next iframe or WebView sniffer
+        // continue
       }
     }
   }
 
-  // Final fallback: open the lecture page in Vega's WebView to capture JS-loaded MediaElement src
   if (streams.length === 0) {
     try {
       const sniffed = await sniffStreamViaWebView(
@@ -286,11 +306,10 @@ export const getStream = async function ({
         }
       }
     } catch {
-      // User closed WebView or timed out
+      // ignore
     }
   }
 
-  // Sort mp4 first for downloads, m3u8 first for streaming
   streams.sort((a, b) => {
     if (isDownload) {
       return (a.type === "mp4" ? 0 : 1) - (b.type === "mp4" ? 0 : 1);

@@ -10,21 +10,7 @@ import {
 } from "./auth";
 
 const GENERIC_LINK_TEXT =
-  /^(read more|apply now|start learning|watch|watch now|view|view course|open|continue|continue learning|details|more|enter|go to course|enroll|register|ابدأ الآن|المزيد|مشاهدة|عرض)$/i;
-
-function isCourseOrClassHref(href: string): boolean {
-  if (!href) return false;
-  if (/facebook\.com|twitter\.com|linkedin\.com|whatsapp\.com|t\.me/i.test(href)) {
-    return false;
-  }
-  if (/live-cancel-coupon|validate-coupon|sharer|share\?/i.test(href)) {
-    return false;
-  }
-  return (
-    /\/(?:en|ar)?\/?course\/(?!my-courses|all-|featured|on-demand|live)/i.test(href) ||
-    /\/(?:en|ar)?\/?classes\/view\//i.test(href)
-  );
-}
+  /^(read more|apply now|start learning|watch|watch now|view|view ondemand|view invoice|mark as archive|details|source|go to page|open|continue|continue learning|more|enter|enroll|register|ابدأ الآن|المزيد|مشاهدة|عرض)$/i;
 
 function safeDecode(str: string): string {
   try {
@@ -34,9 +20,26 @@ function safeDecode(str: string): string {
   }
 }
 
+function cleanText(text: string): string {
+  return text.replace(/\s+/g, " ").trim();
+}
+
+function isCourseOrClassHref(href: string): boolean {
+  if (!href) return false;
+  if (/facebook\.com|twitter\.com|linkedin\.com|whatsapp\.com|t\.me/i.test(href)) {
+    return false;
+  }
+  if (/live-cancel-coupon|validate-coupon|sharer|share\?|course-invoices|course-completed/i.test(href)) {
+    return false;
+  }
+  return (
+    /\/(?:en|ar)?\/?course\/(?!my-learning|my-courses|all-|featured|on-demand|live)/i.test(href) ||
+    /\/(?:en|ar)?\/?classes\/view\//i.test(href)
+  );
+}
+
 function canonicalKey(fullUrl: string): string {
-  // Deduplicate /en/course/<slug> and /en/course/view/content/<slug>
-  const courseMatch = fullUrl.match(/\/course\/(?:view\/content\/)?([^?#]+)/i);
+  const courseMatch = fullUrl.match(/\/course(?:\/view\/content|-about)?\/([^?#]+)/i);
   if (courseMatch) {
     return "course:" + safeDecode(courseMatch[1]).replace(/\/+$/, "");
   }
@@ -47,155 +50,91 @@ function canonicalKey(fullUrl: string): string {
   return fullUrl.split("#")[0].replace(/\/+$/, "");
 }
 
-function extractImageFromContainer($: any, container: any): string {
-  const imgs = container.find("img");
-  for (let i = 0; i < imgs.length; i++) {
-    const img = $(imgs[i]);
-    const src =
-      img.attr("data-src") ||
-      img.attr("data-original") ||
-      img.attr("data-lazy-src") ||
-      img.attr("src") ||
+function extractMyLearningCourses($: any, showAllCourses: boolean): Post[] {
+  const posts: Post[] = [];
+  const seen = new Set<string>();
+
+  // Real enrolled courses live in .product-item cards (excludes header notifications)
+  $(".product-item").each((_: number, el: any) => {
+    const card = $(el);
+
+    const contentHref = card.find('a[href*="/course/view/content/"]').first().attr("href") || "";
+    const aboutLink = card.find('a[href*="/course-about/"]').first();
+    const aboutHref = aboutLink.attr("href") || "";
+
+    // By default only show courses that have recorded On-Demand videos (/course/view/content/)
+    if (!contentHref && !showAllCourses) {
+      return;
+    }
+
+    const link = absUrl(contentHref || aboutHref);
+    if (!link) return;
+
+    const key = canonicalKey(link);
+    if (seen.has(key)) return;
+
+    const imgEl = card.find(".thumb-wrap img, img.thumb").first();
+    const rawImg =
+      imgEl.attr("data-src") ||
+      imgEl.attr("data-original") ||
+      imgEl.attr("src") ||
       "";
-    if (
-      src &&
-      !/\.svg(?:$|\?)/i.test(src) &&
-      !/avatar|logo|icon|star|placeholder/i.test(src)
-    ) {
-      return absUrl(src);
+    const image =
+      rawImg && !/\.svg(?:$|\?)/i.test(rawImg) ? absUrl(rawImg) : DEFAULT_IMAGE;
+
+    let title = cleanText(aboutLink.text() || "");
+    if (!title || GENERIC_LINK_TEXT.test(title)) {
+      title =
+        cleanText(imgEl.attr("alt") || "") ||
+        cleanText(card.find(".title, h3, h4, h5").first().text() || "");
     }
-  }
-  const bgEl = container.find("[style*='background-image']").first();
-  if (bgEl.length) {
-    const style = bgEl.attr("style") || "";
-    const m = style.match(/url\(['"]?([^'")]+)['"]?\)/i);
-    if (m && m[1]) return absUrl(m[1]);
-  }
-  return DEFAULT_IMAGE;
+    if (!title) return;
+
+    seen.add(key);
+    posts.push({
+      title,
+      link,
+      image,
+    });
+  });
+
+  return posts;
 }
 
-function extractTitleFromContainer($: any, anchor: any, container: any): string {
-  const attrTitle = (anchor.attr("title") || "").replace(/\s+/g, " ").trim();
-  if (attrTitle && !GENERIC_LINK_TEXT.test(attrTitle)) {
-    return attrTitle;
-  }
-
-  const anchorText = anchor.text().replace(/\s+/g, " ").trim();
-  if (anchorText && anchorText.length >= 3 && !GENERIC_LINK_TEXT.test(anchorText)) {
-    return anchorText;
-  }
-
-  const selectors = [
-    "a.title",
-    ".title",
-    ".course-title",
-    ".card-title",
-    "h1",
-    "h2",
-    "h3",
-    "h4",
-    "h5",
-    "strong",
-  ];
-  for (const sel of selectors) {
-    const text = container.find(sel).first().text().replace(/\s+/g, " ").trim();
-    if (text && text.length >= 3 && !GENERIC_LINK_TEXT.test(text)) {
-      return text;
-    }
-  }
-
-  const alt = container.find("img[alt]").first().attr("alt") || "";
-  if (alt && alt.trim().length >= 3 && !/^course$/i.test(alt.trim())) {
-    return alt.trim();
-  }
-
-  return "";
-}
-
-function extractPostsFromHtml($: any): Post[] {
+function extractPublicPosts($: any): Post[] {
   const byKey = new Map<string, Post>();
 
-  const upsert = (href: string, title: string, image: string) => {
-    const fullUrl = absUrl(href);
-    if (!fullUrl || !isCourseOrClassHref(fullUrl)) return;
-    if (!title || title.length < 2) return;
-
-    const key = canonicalKey(fullUrl);
-    const existing = byKey.get(key);
-    const isContentLink = /\/view\/content\//i.test(fullUrl);
-
-    if (!existing) {
-      byKey.set(key, {
-        title,
-        link: fullUrl,
-        image: image || DEFAULT_IMAGE,
-      });
-    } else {
-      // Prefer direct content link if we found both /course/<slug> and /course/view/content/<slug>
-      if (isContentLink && !/\/view\/content\//i.test(existing.link)) {
-        existing.link = fullUrl;
-      }
-      if (existing.image === DEFAULT_IMAGE && image && image !== DEFAULT_IMAGE) {
-        existing.image = image;
-      }
-      if (title.length > existing.title.length && !GENERIC_LINK_TEXT.test(title)) {
-        existing.title = title;
-      }
-    }
-  };
-
-  // 1. Standard VMA card links (a.title inside .content-block / .head)
   $("a.title[href]").each((_: number, el: any) => {
     const a = $(el);
     const href = a.attr("href") || "";
     if (!isCourseOrClassHref(href)) return;
-    const card = a.closest(
-      ".card, .item, .course-card, .class-card, .activity-card, .box, [class*='col-'], li, article",
-    );
-    const container = card.length ? card : a.parent().parent().parent();
-    const title = extractTitleFromContainer($, a, container);
-    const image = extractImageFromContainer($, container);
-    upsert(href, title, image);
-  });
 
-  // 2. Fallback for dashboard / My Courses cards with any course/class anchor
-  $("a[href]").each((_: number, el: any) => {
-    const a = $(el);
-    const href = a.attr("href") || "";
-    if (!isCourseOrClassHref(href)) return;
-    const card = a.closest(
-      ".card, .item, .course-card, .class-card, .activity-card, .box, .course-item, tr, li, article, [class*='col-']",
-    );
-    const container = card.length ? card : a.parent().parent();
-    const title = extractTitleFromContainer($, a, container);
-    const image = extractImageFromContainer($, container);
-    upsert(href, title, image);
+    const fullUrl = absUrl(href);
+    const key = canonicalKey(fullUrl);
+    if (byKey.has(key)) return;
+
+    const title = cleanText(a.attr("title") || a.text() || "");
+    if (!title || GENERIC_LINK_TEXT.test(title)) return;
+
+    const card = a.closest(".head, .card, .item, [class*='col-'], li, article");
+    const container = card.length ? card : a.parent().parent().parent();
+    const imgEl = container.find("img").first();
+    const rawImg =
+      imgEl.attr("data-src") ||
+      imgEl.attr("data-original") ||
+      imgEl.attr("src") ||
+      "";
+    const image =
+      rawImg && !/\.svg(?:$|\?)/i.test(rawImg) ? absUrl(rawImg) : DEFAULT_IMAGE;
+
+    byKey.set(key, {
+      title,
+      link: fullUrl,
+      image,
+    });
   });
 
   return Array.from(byKey.values());
-}
-
-function findMyCoursesSubLinks($: any, currentUrl: string): string[] {
-  const found = new Set<string>();
-  $("a[href]").each((_: number, el: any) => {
-    const a = $(el);
-    const href = absUrl(a.attr("href"));
-    if (!href || !href.startsWith(BASE_URL)) return;
-    if (href === currentUrl) return;
-    const text = a.text().replace(/\s+/g, " ").trim();
-    const combined = `${href} ${text}`;
-    if (
-      /(my[- ]?(courses|learning|activities|classes|registrations|programs)|enrolled|دوراتي|مقرراتي)/i.test(
-        combined,
-      ) &&
-      !/\/(all-activity-list|all-classes-list|featured-activity-list|login|logout|signup|wishlist|cart)/i.test(
-        href,
-      )
-    ) {
-      found.add(href);
-    }
-  });
-  return Array.from(found).slice(0, 4);
 }
 
 export const getPosts = async function ({
@@ -213,50 +152,27 @@ export const getPosts = async function ({
 }): Promise<Post[]> {
   const { axios, cheerio, kvStore } = providerContext;
 
-  if (filter === "/my-courses") {
-    if (page > 1) {
+  if (filter === "/my-archived-courses" || filter === "/my-active-courses") {
+    const targetPath =
+      filter === "/my-archived-courses"
+        ? "/en/course/my-learning/archive"
+        : "/en/my-active-learning";
+    const url =
+      page > 1 ? `${BASE_URL}${targetPath}?page=${page}` : `${BASE_URL}${targetPath}`;
+
+    const pageRes = await fetchAuthedPage(providerContext, url, signal, true);
+    if (!pageRes.html || isLoginPage(pageRes.html, pageRes.url)) {
       return [];
     }
 
-    const configuredPath =
-      (await kvStore?.get<string>("myCoursesPath"))?.trim() || "/en/dashboard";
-    const startUrl = absUrl(configuredPath) || `${BASE_URL}/en/dashboard`;
-
-    const firstPage = await fetchAuthedPage(providerContext, startUrl, signal, true);
-    if (!firstPage.html || isLoginPage(firstPage.html, firstPage.url)) {
+    const $ = cheerio.load(pageRes.html);
+    // Avoid infinite pagination if there is no next page
+    if (page > 1 && $(`.pagination a[href*="page=${page}"]`).length === 0) {
       return [];
     }
 
-    const $ = cheerio.load(firstPage.html);
-    const merged = new Map<string, Post>();
-    const addAll = (items: Post[]) => {
-      for (const item of items) {
-        const key = canonicalKey(item.link);
-        if (!merged.has(key)) merged.set(key, item);
-      }
-    };
-
-    addAll(extractPostsFromHtml($));
-
-    // Also follow any "My Courses" / "My Activities" / "My Classes" tabs linked from the dashboard
-    const subLinks = findMyCoursesSubLinks($, firstPage.url);
-    const session = firstPage.session || (await getSession(providerContext));
-    for (const subUrl of subLinks) {
-      try {
-        const res = await axios.get(subUrl, {
-          headers: buildHeaders(providerContext, session, firstPage.url),
-          signal,
-        });
-        const html = typeof res.data === "string" ? res.data : String(res.data || "");
-        if (html && !isLoginPage(html)) {
-          addAll(extractPostsFromHtml(cheerio.load(html)));
-        }
-      } catch {
-        // Ignore optional tab fetch errors
-      }
-    }
-
-    return Array.from(merged.values());
+    const showAll = Boolean(await kvStore?.get<boolean>("showAllCourses"));
+    return extractMyLearningCourses($, showAll);
   }
 
   // Public catalog / specialty pages
@@ -272,7 +188,7 @@ export const getPosts = async function ({
   const html = typeof res.data === "string" ? res.data : String(res.data || "");
   if (!html) return [];
 
-  return extractPostsFromHtml(cheerio.load(html));
+  return extractPublicPosts(cheerio.load(html));
 };
 
 export const getSearchPosts = async function ({
@@ -301,5 +217,5 @@ export const getSearchPosts = async function ({
   const html = typeof res.data === "string" ? res.data : String(res.data || "");
   if (!html) return [];
 
-  return extractPostsFromHtml(cheerio.load(html));
+  return extractPublicPosts(cheerio.load(html));
 };

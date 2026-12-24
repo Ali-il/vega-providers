@@ -1,6 +1,5 @@
 import { Info, Link, ProviderContext } from "../types";
 import {
-  BASE_URL,
   DEFAULT_IMAGE,
   absUrl,
   buildHeaders,
@@ -9,81 +8,90 @@ import {
   isLoginPage,
 } from "./auth";
 
-interface LectureEntry {
+interface DirectLecture {
   title: string;
   link: string;
-  type: "movie" | "series";
+  description?: string;
 }
 
 function cleanText(text: string): string {
   return text.replace(/\s+/g, " ").trim();
 }
 
-function extractLectureLinks($: any, pageUrl: string): LectureEntry[] {
-  const seen = new Set<string>();
-  const lectures: LectureEntry[] = [];
-
-  const addLecture = (href: string, rawTitle: string) => {
-    const full = absUrl(href);
-    if (!full || seen.has(full)) return;
-    if (/facebook\.com|twitter\.com|linkedin\.com|whatsapp\.com|\/login/i.test(full)) {
-      return;
-    }
-    const title = cleanText(rawTitle) || `Lecture ${lectures.length + 1}`;
-    seen.add(full);
-    lectures.push({ title, link: full, type: "series" });
-  };
-
-  // 1. Explicit content/lesson links (/classes/view/content/... or /course/view/content/...)
-  $(
-    '#lecture a[href*="/view/content/"], a[href*="/classes/view/content/"], a[href*="/course/view/content/"]',
-  ).each((_: number, el: any) => {
-    const a = $(el);
-    const href = a.attr("href") || "";
-    const text = cleanText(a.text()) || a.attr("title") || "";
-    addLecture(href, text);
-  });
-
-  // 2. Lecture/lesson sidebar items with query params like ?id= or ?lesson= or ?content_id= or ?session=
-  $(
-    'a[href*="content_id="], a[href*="lesson_id="], a[href*="lecture_id="], a[href*="video_id="], a[href*="session_id="], .curriculum a[href], .syllabus a[href], .playlist a[href], .course-content a[href]',
-  ).each((_: number, el: any) => {
-    const a = $(el);
-    const href = a.attr("href") || "";
-    if (!href || href.startsWith("#") || /^javascript:/i.test(href)) return;
-    if (!/content|lesson|lecture|video|session|watch|play|id=/i.test(href)) return;
-    const text = cleanText(a.text()) || a.attr("title") || "";
-    addLecture(href, text);
-  });
-
-  // 3. Direct data-url / onclick lecture items inside the player sidebar
-  $("[data-url], [data-href], [data-video-url]").each((_: number, el: any) => {
-    const node = $(el);
-    const href =
-      node.attr("data-video-url") ||
-      node.attr("data-url") ||
-      node.attr("data-href") ||
-      "";
-    if (!href || !/content|lesson|lecture|video|session|\.mp4|\.m3u8/i.test(href)) {
-      return;
-    }
-    const text = cleanText(node.text()) || node.attr("title") || "";
-    addLecture(href, text);
-  });
-
-  // Remove the exact same page URL if other specific sub-lecture links exist
-  if (lectures.length > 1) {
-    const filtered = lectures.filter(
-      (l) => l.link.replace(/\/+$/, "") !== pageUrl.replace(/\/+$/, ""),
-    );
-    if (filtered.length > 0) return filtered;
-  }
-
-  return lectures;
+function formatDuration(seconds: unknown): string {
+  const sec = Number(seconds);
+  if (!Number.isFinite(sec) || sec <= 0) return "";
+  const total = Math.round(sec);
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const s = total % 60;
+  const pad = (n: number) => (n < 10 ? "0" + n : String(n));
+  if (h > 0) return `${h}:${pad(m)}:${pad(s)}`;
+  return `${m}:${pad(s)}`;
 }
 
-function guessContentUrlFromCourseUrl(courseUrl: string): string | null {
-  const m = courseUrl.match(/^(https?:\/\/[^/]+)\/(en|ar)\/course\/([^/?#]+)$/i);
+function isPlayableMediaUrl(raw: string): boolean {
+  if (!raw) return false;
+  return (
+    /\.(?:mp4|m3u8|webm|mov)(?:[?#]|$)/i.test(raw) ||
+    /vimeo\.com|youtu\.be|youtube\.com/i.test(raw)
+  );
+}
+
+function extractContentItems($: any): DirectLecture[] {
+  const items: DirectLecture[] = [];
+  const seen = new Set<string>();
+
+  $(".content-item[data-source]").each((_: number, el: any) => {
+    const raw = $(el).attr("data-source");
+    if (!raw) return;
+    try {
+      const ds = JSON.parse(raw);
+      const dataUrl = typeof ds?.data === "string" ? ds.data.trim() : "";
+      if (!dataUrl || !isPlayableMediaUrl(dataUrl)) return;
+
+      const mediaUrl = absUrl(dataUrl);
+      if (!mediaUrl || seen.has(mediaUrl)) return;
+      seen.add(mediaUrl);
+
+      const rawTitle = cleanText(ds.title || $(el).text() || "");
+      const dur = formatDuration(ds.duration);
+      const num = items.length + 1;
+      const title = dur ? `${num}. ${rawTitle} (${dur})` : `${num}. ${rawTitle}`;
+
+      items.push({
+        title: title || `Lecture ${num}`,
+        link: mediaUrl,
+        description: dur ? `Duration: ${dur}` : undefined,
+      });
+    } catch {
+      // Ignore malformed data-source JSON
+    }
+  });
+
+  return items;
+}
+
+function extractClassLectureLinks($: any): DirectLecture[] {
+  const items: DirectLecture[] = [];
+  const seen = new Set<string>();
+
+  $('#lecture a[href*="/classes/view/content/"], a[href*="/classes/view/content/"]').each(
+    (_: number, el: any) => {
+      const a = $(el);
+      const full = absUrl(a.attr("href") || "");
+      if (!full || seen.has(full)) return;
+      seen.add(full);
+      const title = cleanText(a.text() || a.attr("title") || "") || `Lecture ${items.length + 1}`;
+      items.push({ title, link: full });
+    },
+  );
+
+  return items;
+}
+
+function guessContentUrl(url: string): string | null {
+  const m = url.match(/^(https?:\/\/[^/]+)\/(en|ar)\/course(?:-about)?\/([^/?#]+)$/i);
   if (m) {
     return `${m[1]}/${m[2]}/course/view/content/${m[3]}`;
   }
@@ -99,64 +107,73 @@ export const getMeta = async function ({
 }): Promise<Info> {
   const { axios, cheerio } = providerContext;
   const targetUrl = absUrl(link);
-  const isContentPage = /\/view\/content\//i.test(targetUrl);
+  const isProtected = /\/view\/content\/|\/course-about\//i.test(targetUrl);
 
-  // Fetch main page (use WebView auth only if this is a protected content URL)
   const pageRes = await fetchAuthedPage(
     providerContext,
     targetUrl,
     undefined,
-    isContentPage,
+    isProtected,
   );
-  let html = pageRes.html;
-  let currentUrl = pageRes.url || targetUrl;
-  let $ = cheerio.load(html);
+  let $ = cheerio.load(pageRes.html || "");
 
-  const title =
+  let title =
     cleanText($("h1").first().text()) ||
     cleanText($('meta[property="og:title"]').attr("content") || "") ||
     cleanText($("title").text().replace(/Virtual Medical Academy\s*[-|–]?\s*/i, "")) ||
     "Medical Lecture";
 
-  const ogImage =
+  const rawImg =
     $('meta[property="og:image"]').attr("content") ||
-    $(".img-block img").first().attr("data-src") ||
-    $(".img-block img").first().attr("src") ||
+    $(".img-block img, .thumb-wrap img").first().attr("data-src") ||
+    $(".img-block img, .thumb-wrap img").first().attr("src") ||
     $("img[src*='/cdn/']").first().attr("src") ||
     "";
-  const image = absUrl(ogImage) || DEFAULT_IMAGE;
+  const image = rawImg && !/\.svg(?:$|\?)/i.test(rawImg) ? absUrl(rawImg) : DEFAULT_IMAGE;
 
-  const synopsis =
+  let synopsis =
     cleanText($('meta[property="og:description"]').attr("content") || "") ||
     cleanText($('meta[name="description"]').attr("content") || "") ||
-    cleanText($(".description, .course-description, .about-course").first().text()) ||
-    "Virtual Medical Academy lecture";
+    "";
 
-  let lectures = extractLectureLinks($, currentUrl);
+  // 1. Primary: extract all direct video lectures from .content-item[data-source]
+  let lectures = extractContentItems($);
 
-  // If we opened /en/course/<slug> and didn't find lecture links yet, try the course player page
-  // (/en/course/view/content/<slug>) when we already have a session cookie.
-  const guessedContentUrl = guessContentUrlFromCourseUrl(targetUrl);
-  if (lectures.length === 0 && guessedContentUrl) {
+  // 2. If we landed on /course/<slug> or /course-about/<slug>, try fetching /course/view/content/<slug>
+  const guessedContent = guessContentUrl(targetUrl);
+  if (lectures.length === 0 && guessedContent) {
     const session = pageRes.session || (await getSession(providerContext));
     if (session?.cookies) {
       try {
-        const cRes = await axios.get(guessedContentUrl, {
+        const cRes = await axios.get(guessedContent, {
           headers: buildHeaders(providerContext, session, targetUrl),
         });
-        const cHtml =
-          typeof cRes.data === "string" ? cRes.data : String(cRes.data || "");
+        const cHtml = typeof cRes.data === "string" ? cRes.data : String(cRes.data || "");
         if (cHtml && !isLoginPage(cHtml)) {
           const $c = cheerio.load(cHtml);
-          const contentLectures = extractLectureLinks($c, guessedContentUrl);
-          if (contentLectures.length > 0) {
-            lectures = contentLectures;
+          const found = extractContentItems($c);
+          if (found.length > 0) {
+            lectures = found;
+            const cTitle = cleanText($c("h1").first().text());
+            if (cTitle) title = cTitle;
           }
         }
       } catch {
-        // Fallback to direct content URL below
+        // Ignore fallback failure
       }
     }
+  }
+
+  // 3. Library classes (/en/classes/view/<slug>)
+  if (lectures.length === 0) {
+    lectures = extractClassLectureLinks($);
+  }
+
+  if (!synopsis) {
+    synopsis =
+      lectures.length > 0
+        ? `${lectures.length} recorded lecture${lectures.length > 1 ? "s" : ""} on Virtual Medical Academy.`
+        : "Virtual Medical Academy course.";
   }
 
   let linkList: Link[];
@@ -166,25 +183,42 @@ export const getMeta = async function ({
     type = "series";
     linkList = [
       {
-        title: "Lectures",
+        title: `Lectures (${lectures.length})`,
+        quality: "HD",
         directLinks: lectures.map((lec) => ({
           title: lec.title,
           link: lec.link,
+          description: lec.description,
           type: "series",
         })),
       },
     ];
-  } else {
+  } else if (lectures.length === 1) {
     type = "movie";
-    const playUrl =
-      lectures[0]?.link || guessedContentUrl || targetUrl;
     linkList = [
       {
         title: "Watch Lecture",
+        quality: "HD",
         directLinks: [
           {
-            title: lectures[0]?.title || title,
-            link: playUrl,
+            title: lectures[0].title,
+            link: lectures[0].link,
+            description: lectures[0].description,
+            type: "movie",
+          },
+        ],
+      },
+    ];
+  } else {
+    type = "movie";
+    linkList = [
+      {
+        title: "Course Video",
+        quality: "HD",
+        directLinks: [
+          {
+            title: title,
+            link: guessedContent || targetUrl,
             type: "movie",
           },
         ],
@@ -199,6 +233,5 @@ export const getMeta = async function ({
     imdbId: "",
     type,
     linkList,
-    webUrl: targetUrl,
   };
 };

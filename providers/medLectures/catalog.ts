@@ -1,19 +1,15 @@
 export const catalog = [
   {
-    title: "My Courses",
-    filter: "/my-courses",
+    title: "My Courses (Archive)",
+    filter: "/my-archived-courses",
+  },
+  {
+    title: "My Courses (Active)",
+    filter: "/my-active-courses",
   },
   {
     title: "Library (All Classes)",
     filter: "/en/all-classes-list",
-  },
-  {
-    title: "Featured Courses",
-    filter: "/en/featured-activity-list",
-  },
-  {
-    title: "On-Demand Courses",
-    filter: "/en/on-demand-activity-list",
   },
 ];
 
