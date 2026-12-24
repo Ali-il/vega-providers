@@ -22,11 +22,12 @@ export const getMeta = async function ({
     const course = courses.find((c) => c.fold === parsed.fold);
     const videos = course?.videos || [];
     const title = course?.name || parsed.fold;
+    const image = course?.image || PLACEHOLDER_IMAGE;
 
     return {
       title,
       synopsis: `${videos.length} lecture video${videos.length === 1 ? "" : "s"} from your server.`,
-      image: PLACEHOLDER_IMAGE,
+      image,
       imdbId: "",
       type: "series",
       linkList: [
@@ -47,7 +48,7 @@ export const getMeta = async function ({
   return {
     title,
     synopsis: "Video lecture hosted on your media server.",
-    image: PLACEHOLDER_IMAGE,
+    image: parsed.image || PLACEHOLDER_IMAGE,
     imdbId: "",
     type: "movie",
     linkList: [

@@ -5,17 +5,19 @@ export interface VideoEntry {
   url: string;
   course: string;
   isSingle: boolean;
+  image: string;
 }
 
 export interface VideoCourse {
   name: string;
   fold: string;
   isSingleBucket: boolean;
+  image: string;
   videos: VideoEntry[];
 }
 
 export const PLACEHOLDER_IMAGE =
-  "https://images.unsplash.com/photo-1516321318423-f06f85e504b3?w=600&q=80";
+  "https://raw.githubusercontent.com/Ali-il/vega-providers/main/assets/my-lectures-icon.jpg";
 
 const VIDEO_EXT_RE = /\.(?:mp4|mkv|webm|mov|m4v|m3u8)(?:[?#]|$)/i;
 
@@ -55,12 +57,54 @@ export function toDirectVideoUrl(href: string, indexUrl: string): string {
   return full;
 }
 
+export function getOrigin(url: string): string {
+  return url.match(/^(https?:\/\/[^/]+)/i)?.[1] || "";
+}
+
+export function buildFolderCoverUrl(indexUrl: string, fold: string): string {
+  const origin = getOrigin(indexUrl);
+  if (!origin || !fold) return PLACEHOLDER_IMAGE;
+  const encodedPath = fold
+    .split("/")
+    .filter(Boolean)
+    .map((seg) => encodeURIComponent(seg))
+    .join("/");
+  return `${origin}/${encodedPath}/cover.jpg`;
+}
+
+export function buildSingleCoverUrl(videoUrl: string): string {
+  // Convention: <video>.mp4 -> <video>.cover.jpg in the same folder
+  return videoUrl.replace(/\.(?:mp4|mkv|webm|mov|m4v|m3u8)(?=[?#]|$)/i, ".cover.jpg");
+}
+
+async function urlExists(
+  providerContext: ProviderContext,
+  url: string,
+  signal?: AbortSignal,
+): Promise<boolean> {
+  if (!url || url === PLACEHOLDER_IMAGE) return false;
+  try {
+    const res = await providerContext.axios.head(url, { signal });
+    return res.status >= 200 && res.status < 400;
+  } catch {
+    return false;
+  }
+}
+
 export function encodeCourseLink(indexUrl: string, fold: string): string {
   return `${indexUrl}#course=${encodeURIComponent(fold)}`;
 }
 
-export function encodeVideoLink(videoUrl: string, title: string): string {
-  return `${videoUrl}#title=${encodeURIComponent(title)}`;
+export function encodeVideoLink(
+  videoUrl: string,
+  title: string,
+  image?: string,
+): string {
+  const params = [`title=${encodeURIComponent(title)}`];
+  if (image && image !== PLACEHOLDER_IMAGE) {
+    params.push(`img=${encodeURIComponent(image)}`);
+  }
+  return `${videoUrl}#${params.join("&")}`;
 }
 
 export function decodeLinkMeta(rawLink: string): {
@@ -68,6 +112,7 @@ export function decodeLinkMeta(rawLink: string): {
   baseUrl: string;
   fold?: string;
   title?: string;
+  image?: string;
 } {
   const hashIdx = rawLink.indexOf("#");
   if (hashIdx === -1) {
@@ -82,14 +127,16 @@ export function decodeLinkMeta(rawLink: string): {
       fold: decodeURIComponent(frag.slice("course=".length)),
     };
   }
-  if (frag.startsWith("title=")) {
-    return {
-      kind: "video",
-      baseUrl,
-      title: decodeURIComponent(frag.slice("title=".length)),
-    };
+  let title: string | undefined;
+  let image: string | undefined;
+  for (const part of frag.split("&")) {
+    if (part.startsWith("title=")) {
+      title = decodeURIComponent(part.slice("title=".length));
+    } else if (part.startsWith("img=")) {
+      image = decodeURIComponent(part.slice("img=".length));
+    }
   }
-  return { kind: "video", baseUrl };
+  return { kind: "video", baseUrl, title, image };
 }
 
 export async function getConfig(providerContext: ProviderContext): Promise<{
@@ -137,7 +184,12 @@ export async function fetchVideoCourses(
   }
 
   const $ = cheerio.load(html);
-  const courses: VideoCourse[] = [];
+  const rawCourses: Array<{
+    name: string;
+    fold: string;
+    isSingleBucket: boolean;
+    videos: Array<{ title: string; url: string; course: string; isSingle: boolean }>;
+  }> = [];
 
   $("section.sec").each((_: number, sec: any) => {
     const fold = ($(sec).attr("data-fold") || "").trim();
@@ -146,7 +198,12 @@ export async function fetchVideoCourses(
 
     const isSingleBucket = fold === prefix;
     const courseName = cleanCourseName(fold, prefix);
-    const videos: VideoEntry[] = [];
+    const videos: Array<{
+      title: string;
+      url: string;
+      course: string;
+      isSingle: boolean;
+    }> = [];
 
     $(sec)
       .find("li a[href]")
@@ -167,7 +224,7 @@ export async function fetchVideoCourses(
       });
 
     if (videos.length > 0) {
-      courses.push({
+      rawCourses.push({
         name: courseName,
         fold,
         isSingleBucket,
@@ -175,6 +232,40 @@ export async function fetchVideoCourses(
       });
     }
   });
+
+  // Resolve real cover images in parallel (checks cover.jpg per course and .cover.jpg per single video)
+  const courses: VideoCourse[] = await Promise.all(
+    rawCourses.map(async (c) => {
+      let courseImage = PLACEHOLDER_IMAGE;
+      if (!c.isSingleBucket) {
+        const candidate = buildFolderCoverUrl(indexUrl, c.fold);
+        if (await urlExists(providerContext, candidate, signal)) {
+          courseImage = candidate;
+        }
+      }
+
+      const videos: VideoEntry[] = await Promise.all(
+        c.videos.map(async (v) => {
+          if (c.isSingleBucket) {
+            const singleCandidate = buildSingleCoverUrl(v.url);
+            if (await urlExists(providerContext, singleCandidate, signal)) {
+              return { ...v, image: singleCandidate };
+            }
+            return { ...v, image: PLACEHOLDER_IMAGE };
+          }
+          return { ...v, image: courseImage };
+        }),
+      );
+
+      return {
+        name: c.name,
+        fold: c.fold,
+        isSingleBucket: c.isSingleBucket,
+        image: courseImage,
+        videos,
+      };
+    }),
+  );
 
   return { courses, indexUrl, prefix };
 }

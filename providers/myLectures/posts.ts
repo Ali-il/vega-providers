@@ -1,6 +1,5 @@
 import { Post, ProviderContext } from "../types";
 import {
-  PLACEHOLDER_IMAGE,
   encodeCourseLink,
   encodeVideoLink,
   fetchVideoCourses,
@@ -34,7 +33,7 @@ export const getPosts = async function ({
       .map((c) => ({
         title: c.name,
         link: encodeCourseLink(indexUrl, c.fold),
-        image: PLACEHOLDER_IMAGE,
+        image: c.image,
         cornerTag: `${c.videos.length} lectures`,
       }));
   }
@@ -45,17 +44,16 @@ export const getPosts = async function ({
       .flatMap((c) => c.videos);
     return singles.map((v) => ({
       title: v.title,
-      link: encodeVideoLink(v.url, v.title),
-      image: PLACEHOLDER_IMAGE,
+      link: encodeVideoLink(v.url, v.title, v.image),
+      image: v.image,
     }));
   }
 
-  // "all" — list every video directly
   return courses.flatMap((c) =>
     c.videos.map((v) => ({
       title: c.isSingleBucket ? v.title : `${c.name} — ${v.title}`,
-      link: encodeVideoLink(v.url, v.title),
-      image: PLACEHOLDER_IMAGE,
+      link: encodeVideoLink(v.url, v.title, v.image),
+      image: v.image,
     })),
   );
 };
@@ -92,7 +90,7 @@ export const getSearchPosts = async function ({
       results.push({
         title: c.name,
         link: encodeCourseLink(indexUrl, c.fold),
-        image: PLACEHOLDER_IMAGE,
+        image: c.image,
         cornerTag: `${c.videos.length} lectures`,
       });
     }
@@ -100,8 +98,8 @@ export const getSearchPosts = async function ({
       if (v.title.toLowerCase().includes(q)) {
         results.push({
           title: c.isSingleBucket ? v.title : `${c.name} — ${v.title}`,
-          link: encodeVideoLink(v.url, v.title),
-          image: PLACEHOLDER_IMAGE,
+          link: encodeVideoLink(v.url, v.title, v.image),
+          image: v.image,
         });
       }
     }
