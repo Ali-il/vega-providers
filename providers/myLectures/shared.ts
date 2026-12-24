@@ -97,7 +97,10 @@ export async function getConfig(providerContext: ProviderContext): Promise<{
   prefix: string;
 }> {
   const { kvStore } = providerContext;
-  const indexUrl = ((await kvStore?.get<string>("indexUrl")) || "").trim();
+  let indexUrl = ((await kvStore?.get<string>("indexUrl")) || "").trim();
+  if (indexUrl && !/^https?:\/\//i.test(indexUrl)) {
+    indexUrl = "https://" + indexUrl.replace(/^\/+/, "");
+  }
   const prefix =
     ((await kvStore?.get<string>("videoFolderPrefix")) || "").trim() || "#Video";
   return { indexUrl, prefix };
@@ -110,11 +113,16 @@ export async function fetchVideoCourses(
 ): Promise<{ courses: VideoCourse[]; indexUrl: string; prefix: string }> {
   const { axios, cheerio, commonHeaders } = providerContext;
   const cfg = await getConfig(providerContext);
-  const indexUrl = (overrideIndexUrl || cfg.indexUrl).trim();
+  let indexUrl = (overrideIndexUrl || cfg.indexUrl).trim();
+  if (indexUrl && !/^https?:\/\//i.test(indexUrl)) {
+    indexUrl = "https://" + indexUrl.replace(/^\/+/, "");
+  }
   const prefix = cfg.prefix;
 
-  if (!indexUrl || !/^https?:\/\//i.test(indexUrl)) {
-    return { courses: [], indexUrl: "", prefix };
+  if (!indexUrl) {
+    throw new Error(
+      "Set your Private Library Index URL in My Lectures (Server) → Settings.",
+    );
   }
 
   const res = await axios.get(indexUrl, {
